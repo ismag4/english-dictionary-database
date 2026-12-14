@@ -1,5 +1,6 @@
 
 import uuid
+import random
 
 import streamlit as st
 import database
@@ -192,10 +193,11 @@ def display_senses(prefix, senses):
 # TABS
 # --------------------------------------------------
 
-tab_add, tab_library, tab_edit = st.tabs([
+tab_add, tab_library, tab_edit, tab_study = st.tabs([
     "➕ Add vocabulary",
     "📖 My vocabulary",
-    "✏️ Edit vocabulary"
+    "✏️ Edit vocabulary",
+    "🧠 Study"
 ])
 
 
@@ -397,6 +399,14 @@ with tab_library:
                         example["translation"] or ""
                     ])
 
+            # Include synonyms in the search
+            relationships = database.get_relationships(details["id"])
+
+            for relationship in relationships:
+                if relationship["relation_type"] == "Synonym":
+                    searchable_text.append(
+                        relationship["headword"] or ""
+                    )
             searchable_text = " ".join(searchable_text)
 
             if search.casefold() not in searchable_text.casefold():
@@ -742,3 +752,126 @@ with tab_edit:
 
         else:
             st.info("No lexical relationships yet.")
+
+
+# ==================================================
+# TAB 4: STUDY WITH FLASHCARDS
+# ==================================================
+
+with tab_study:
+
+    st.header("Study with flashcards")
+
+    direction = st.radio(
+        "Study direction",
+        ["English → Spanish", "Spanish → English"],
+        horizontal=True,
+        key="study_direction"
+    )
+
+    # Create the deck once per session
+    if "study_cards" not in st.session_state:
+
+        cards = []
+
+        for entry in database.get_entries():
+
+            details = database.get_entry_details(entry[0])
+
+            for sense in details["senses"]:
+
+                if sense["spanish"] and details["headword"]:
+
+                    cards.append({
+                        "headword": details["headword"],
+                        "spanish": sense["spanish"],
+                        "definition": sense["definition"]
+                    })
+
+        random.shuffle(cards)
+
+        st.session_state["study_cards"] = cards
+        st.session_state["study_index"] = 0
+        st.session_state["study_answer_visible"] = False
+        st.session_state["study_known"] = 0
+        st.session_state["study_review"] = 0
+
+    cards = st.session_state["study_cards"]
+
+    if not cards:
+
+        st.info("There are no vocabulary cards available yet.")
+
+    else:
+
+        index = st.session_state["study_index"]
+
+        if index >= len(cards):
+
+            st.success("Study session completed!")
+
+            st.write(
+                f"Known: {st.session_state['study_known']} | "
+                f"Needs review: {st.session_state['study_review']}"
+            )
+
+            if st.button("🔄 Start again"):
+                st.session_state.pop("study_cards", None)
+                st.rerun()
+
+        else:
+
+            card = cards[index]
+
+            st.caption(
+                f"Card {index + 1} of {len(cards)}"
+            )
+
+            st.progress((index + 1) / len(cards))
+
+            if direction == "English → Spanish":
+                st.subheader(card["headword"])
+            else:
+                st.subheader(card["spanish"])
+
+            if st.session_state["study_answer_visible"]:
+
+                st.divider()
+
+                if direction == "English → Spanish":
+
+                    st.markdown(
+                        f"**Spanish:** {card['spanish']}"
+                    )
+
+                else:
+
+                    st.markdown(
+                        f"**English:** {card['headword']}"
+                    )
+
+                    st.caption(card["definition"])
+
+                col1, col2 = st.columns(2)
+
+                with col1:
+                    if st.button("✓ I knew it", use_container_width=True):
+
+                        st.session_state["study_known"] += 1
+                        st.session_state["study_index"] += 1
+                        st.session_state["study_answer_visible"] = False
+                        st.rerun()
+
+                with col2:
+                    if st.button("✗ Review again", use_container_width=True):
+
+                        st.session_state["study_review"] += 1
+                        st.session_state["study_index"] += 1
+                        st.session_state["study_answer_visible"] = False
+                        st.rerun()
+
+            else:
+
+                if st.button("Show answer", type="primary"):
+                    st.session_state["study_answer_visible"] = True
+                    st.rerun()
