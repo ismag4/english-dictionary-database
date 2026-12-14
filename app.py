@@ -1,6 +1,13 @@
 
+import uuid
+
 import streamlit as st
 import database
+
+
+# --------------------------------------------------
+# CONFIGURATION
+# --------------------------------------------------
 
 database.initialise_database()
 
@@ -13,83 +20,283 @@ st.set_page_config(
 st.title("📚 English Dictionary")
 st.write("Your personal English vocabulary database.")
 
+TYPE_OPTIONS = [
+    "Word",
+    "Phrasal verb",
+    "Prepositional verb",
+    "Collocation",
+    "Idiom",
+    "Fixed expression",
+    "Linking expression",
+    "Grammar structure"
+]
+
+CEFR_OPTIONS = ["B1", "B2", "C1", "C2", "Unclassified"]
+
+REGISTER_OPTIONS = [
+    "Neutral",
+    "Formal",
+    "Informal",
+    "Conversational"
+]
+
+
+# --------------------------------------------------
+# HELPERS
+# --------------------------------------------------
+
+def new_example(db_id=None):
+    return {
+        "db_id": db_id,
+        "uid": uuid.uuid4().hex[:8]
+    }
+
+
+def new_sense(db_id=None):
+    return {
+        "db_id": db_id,
+        "uid": uuid.uuid4().hex[:8],
+        "examples": [new_example()]
+    }
+
+
+def widget_key(prefix, sense, field):
+    return f"{prefix}_sense_{sense['uid']}_{field}"
+
+
+def example_key(prefix, sense, example, field):
+    return (
+        f"{prefix}_sense_{sense['uid']}"
+        f"_example_{example['uid']}_{field}"
+    )
+
+
+def initialise_senses(prefix, senses):
+    """Initialise widget values for a list of meanings."""
+    for sense in senses:
+        st.session_state[widget_key(prefix, sense, "spanish")] = (
+            sense.get("spanish", "")
+        )
+        st.session_state[widget_key(prefix, sense, "definition")] = (
+            sense.get("definition", "")
+        )
+
+        for example in sense["examples"]:
+            st.session_state[
+                example_key(prefix, sense, example, "sentence")
+            ] = example.get("sentence", "")
+
+            st.session_state[
+                example_key(prefix, sense, example, "translation")
+            ] = example.get("translation", "")
+
+
+def collect_senses(prefix, senses):
+    """Collect all meanings and examples from the interface."""
+    result = []
+
+    for sense in senses:
+        examples = []
+
+        for example in sense["examples"]:
+            sentence = st.session_state.get(
+                example_key(prefix, sense, example, "sentence"), ""
+            ).strip()
+
+            translation = st.session_state.get(
+                example_key(prefix, sense, example, "translation"), ""
+            ).strip()
+
+            if sentence:
+                item = {
+                    "sentence": sentence,
+                    "translation": translation
+                }
+
+                if example["db_id"] is not None:
+                    item["id"] = example["db_id"]
+
+                examples.append(item)
+
+        item = {
+            "spanish": st.session_state.get(
+                widget_key(prefix, sense, "spanish"), ""
+            ).strip(),
+            "definition": st.session_state.get(
+                widget_key(prefix, sense, "definition"), ""
+            ).strip(),
+            "examples": examples
+        }
+
+        if sense["db_id"] is not None:
+            item["id"] = sense["db_id"]
+
+        result.append(item)
+
+    return result
+
+
+def display_senses(prefix, senses):
+    """Render editable meanings and examples."""
+    for index, sense in enumerate(senses):
+        with st.expander(f"Meaning {index + 1}", expanded=True):
+
+            st.text_input(
+                "Spanish translation",
+                key=widget_key(prefix, sense, "spanish")
+            )
+
+            st.text_area(
+                "Definition in English",
+                key=widget_key(prefix, sense, "definition")
+            )
+
+            st.markdown("**Examples**")
+
+            for example_index, example in enumerate(sense["examples"]):
+                st.caption(f"Example {example_index + 1}")
+
+                st.text_area(
+                    "Example sentence in English",
+                    key=example_key(prefix, sense, example, "sentence")
+                )
+
+                st.text_input(
+                    "Spanish translation of the example",
+                    key=example_key(prefix, sense, example, "translation")
+                )
+
+                if st.button(
+                    "Remove example",
+                    key=f"{prefix}_remove_example_{sense['uid']}_{example['uid']}"
+                ):
+                    sense["examples"].remove(example)
+                    st.rerun()
+
+            if st.button(
+                "➕ Add another example",
+                key=f"{prefix}_add_example_{sense['uid']}"
+            ):
+                sense["examples"].append(new_example())
+                st.rerun()
+
+            if st.button(
+                "🗑️ Remove this meaning",
+                key=f"{prefix}_remove_sense_{sense['uid']}"
+            ):
+                senses.remove(sense)
+                st.rerun()
+
+
+# --------------------------------------------------
+# TABS
+# --------------------------------------------------
+
 tab_add, tab_library, tab_edit = st.tabs([
     "➕ Add vocabulary",
     "📖 My vocabulary",
     "✏️ Edit vocabulary"
 ])
 
+
+# ==================================================
+# TAB 1: ADD VOCABULARY
+# ==================================================
+
 with tab_add:
+
     st.header("Add a new entry")
 
-    with st.form("entry_form"):
-        headword = st.text_input("Word or expression")
+    if "new_senses" not in st.session_state:
+        st.session_state["new_senses"] = [new_sense()]
 
-        col1, col2 = st.columns(2)
+    headword = st.text_input(
+        "Word or expression",
+        key="add_headword"
+    )
 
-        with col1:
-            entry_type = st.selectbox(
-                "Category",
-                [
-                    "Word", "Phrasal verb", "Prepositional verb",
-                    "Collocation", "Idiom", "Fixed expression",
-                    "Linking expression", "Grammar structure"
-                ]
+    col1, col2 = st.columns(2)
+
+    with col1:
+        entry_type = st.selectbox(
+            "Category",
+            TYPE_OPTIONS,
+            key="add_type"
+        )
+
+        cefr = st.selectbox(
+            "CEFR level",
+            CEFR_OPTIONS,
+            key="add_cefr"
+        )
+
+    with col2:
+        part_of_speech = st.text_input(
+            "Part of speech",
+            key="add_pos"
+        )
+
+        register = st.selectbox(
+            "Register",
+            REGISTER_OPTIONS,
+            key="add_register"
+        )
+
+    st.divider()
+    st.subheader("Meanings and examples")
+
+    display_senses("add", st.session_state["new_senses"])
+
+    if st.button("➕ Add another meaning", key="add_new_sense"):
+        st.session_state["new_senses"].append(new_sense())
+        st.rerun()
+
+    st.divider()
+
+    if st.button("💾 Save entry", type="primary"):
+
+        senses = collect_senses(
+            "add",
+            st.session_state["new_senses"]
+        )
+
+        if not headword.strip():
+            st.error("Please enter a word or expression.")
+
+        elif not senses or any(not s["definition"] for s in senses):
+            st.error("Every meaning must have an English definition.")
+
+        else:
+            saved = database.add_entry_full(
+                headword.strip(),
+                entry_type,
+                cefr,
+                part_of_speech,
+                register,
+                senses
             )
 
-            cefr = st.selectbox(
-                "CEFR level",
-                ["B1", "B2", "C1", "C2", "Unclassified"]
-            )
+            if saved:
+                st.success(f"'{headword}' saved successfully!")
 
-        with col2:
-            part_of_speech = st.text_input("Part of speech")
-            register = st.selectbox(
-                "Register",
-                ["Neutral", "Formal", "Informal", "Conversational"]
-            )
+                for key in list(st.session_state.keys()):
+                    if key.startswith("add_"):
+                        del st.session_state[key]
 
-        st.divider()
-        st.subheader("Meaning")
+                st.rerun()
 
-        spanish = st.text_input("Spanish translation")
-        definition = st.text_area("Definition in English")
-
-        st.divider()
-        st.subheader("Example")
-
-        sentence = st.text_area("Example sentence in English")
-        translation = st.text_input("Spanish translation of the example")
-
-        submitted = st.form_submit_button("Save entry")
-
-
-        if submitted:
-            if not headword.strip() or not definition.strip():
-                st.error("Please enter a word/expression and its definition.")
             else:
-                saved = database.add_entry(
-                    headword.strip(),
-                    entry_type,
-                    cefr,
-                    part_of_speech,
-                    register,
-                    spanish,
-                    definition,
-                    sentence,
-                    translation
+                st.warning(
+                    "An entry with this headword already exists."
                 )
 
-                if saved:
-                    st.success(f"'{headword}' saved successfully!")
-                    st.rerun()
-                else:
-                    st.warning(f"'{headword}' already exists in your dictionary.")
 
-
-
+# ==================================================
+# TAB 2: VOCABULARY LIBRARY
+# ==================================================
 
 with tab_library:
+
     st.header("Vocabulary library")
 
     entries = database.get_entries()
@@ -97,203 +304,269 @@ with tab_library:
     st.write(f"Total entries in database: **{len(entries)}**")
 
     if entries:
+
         search = st.text_input("🔎 Search vocabulary")
 
         col1, col2 = st.columns(2)
 
-        categories = sorted({entry[2] for entry in entries if entry[2]})
-        levels = sorted({entry[3] for entry in entries if entry[3]})
+        categories = sorted({
+            entry[2] for entry in entries if entry[2]
+        })
+
+        levels = sorted({
+            entry[3] for entry in entries if entry[3]
+        })
 
         with col1:
             selected_category = st.selectbox(
                 "Category",
-                ["All"] + categories
+                ["All"] + categories,
+                key="library_category"
             )
 
         with col2:
             selected_level = st.selectbox(
                 "CEFR level",
-                ["All"] + levels
+                ["All"] + levels,
+                key="library_level"
             )
 
-        filtered_entries = []
+        st.divider()
+
+        matching_entries = []
 
         for entry in entries:
-            (entry_id, headword, entry_type, cefr,
-             spanish, definition, sentence, translation) = entry
 
-            searchable_text = " ".join([
+            entry_id, headword, entry_type, cefr = entry[:4]
+
+            if (
+                selected_category != "All"
+                and entry_type != selected_category
+            ):
+                continue
+
+            if (
+                selected_level != "All"
+                and cefr != selected_level
+            ):
+                continue
+
+            details = database.get_entry_details(entry_id)
+
+            searchable_text = [
                 headword or "",
-                spanish or "",
-                definition or ""
-            ])
+                details["part_of_speech"] or ""
+            ]
+
+            for sense in details["senses"]:
+                searchable_text.extend([
+                    sense["spanish"] or "",
+                    sense["definition"] or ""
+                ])
+
+                for example in sense["examples"]:
+                    searchable_text.extend([
+                        example["sentence"] or "",
+                        example["translation"] or ""
+                    ])
+
+            searchable_text = " ".join(searchable_text)
 
             if search.casefold() not in searchable_text.casefold():
                 continue
 
-            if selected_category != "All" and entry_type != selected_category:
-                continue
+            matching_entries.append(details)
 
-            if selected_level != "All" and cefr != selected_level:
-                continue
+        st.write(f"Showing **{len(matching_entries)}** entries")
 
-            filtered_entries.append(entry)
+        for details in matching_entries:
 
-        st.divider()
-        st.write(f"Showing **{len(filtered_entries)}** entries")
+            with st.expander(
+                f"{details['headword']} — {details['cefr']} | "
+                f"{details['entry_type']}"
+            ):
 
-        for entry in filtered_entries:
-            (entry_id, headword, entry_type, cefr,
-             spanish, definition, sentence, translation) = entry
+                if details["part_of_speech"]:
+                    st.caption(details["part_of_speech"])
 
-            with st.expander(f"{headword} — {cefr} | {entry_type}"):
-                st.write(f"**Spanish:** {spanish}")
-                st.write(f"**Definition:** {definition}")
+                for index, sense in enumerate(details["senses"]):
 
-                if sentence:
-                    st.write(f"**Example:** {sentence}")
-                    st.caption(translation or "")
+                    st.markdown(f"**Meaning {index + 1}**")
+
+                    st.write(
+                        f"Spanish: {sense['spanish'] or '—'}"
+                    )
+
+                    st.write(
+                        f"Definition: {sense['definition'] or '—'}"
+                    )
+
+                    for example in sense["examples"]:
+                        st.markdown(
+                            f"- *{example['sentence']}*"
+                        )
+
+                        if example["translation"]:
+                            st.caption(example["translation"])
+
+                    if index < len(details["senses"]) - 1:
+                        st.divider()
 
     else:
         st.info("Your vocabulary library is empty.")
 
 
+# ==================================================
+# TAB 3: EDIT VOCABULARY
+# ==================================================
+
 with tab_edit:
+
     st.header("Edit an existing entry")
 
     entries = database.get_entries()
 
     if not entries:
+
         st.info("There are no entries to edit.")
 
     else:
+
         labels = {
             entry[0]: f"{entry[1]} (ID: {entry[0]})"
             for entry in entries
         }
 
-        entry_ids = list(labels.keys())
-
         selected_id = st.selectbox(
             "Select an entry",
-            entry_ids,
-            format_func=lambda x: labels[x]
+            list(labels.keys()),
+            format_func=lambda x: labels[x],
+            key="edit_selected_id"
         )
 
-        entry = database.get_entry_by_id(selected_id)
+        # Load the selected entry when it changes.
+        if st.session_state.get("loaded_edit_id") != selected_id:
 
-        if entry:
-            (
-                entry_id, headword, entry_type, cefr,
-                part_of_speech, register, spanish,
-                definition, sentence, translation
-            ) = entry
+            details = database.get_entry_details(selected_id)
 
-            type_options = [
-                "Word", "Phrasal verb", "Prepositional verb",
-                "Collocation", "Idiom", "Fixed expression",
-                "Linking expression", "Grammar structure"
-            ]
+            edit_senses = []
 
-            cefr_options = ["B1", "B2", "C1", "C2", "Unclassified"]
-            register_options = [
-                "Neutral", "Formal", "Informal", "Conversational"
-            ]
+            for sense in details["senses"]:
 
-            with st.form("edit_entry_form"):
-                new_headword = st.text_input(
-                    "Word or expression",
-                    value=headword or "",
-                    key=f"headword_{entry_id}"
+                new = new_sense(sense["id"])
+
+                new["examples"] = [
+                    new_example(example["id"])
+                    for example in sense["examples"]
+                ]
+
+                edit_senses.append(new)
+
+            if not edit_senses:
+                edit_senses = [new_sense()]
+
+            st.session_state["edit_senses"] = edit_senses
+
+            initialise_senses("edit", edit_senses)
+
+            st.session_state["edit_headword"] = details["headword"]
+            st.session_state["edit_type"] = details["entry_type"]
+            st.session_state["edit_cefr"] = details["cefr"]
+            st.session_state["edit_pos"] = details["part_of_speech"] or ""
+            st.session_state["edit_register"] = details["register"]
+
+            # Load the existing example text into its widgets.
+            for sense, original_sense in zip(
+                edit_senses, details["senses"]
+            ):
+                for example, original_example in zip(
+                    sense["examples"], original_sense["examples"]
+                ):
+                    st.session_state[
+                        example_key("edit", sense, example, "sentence")
+                    ] = original_example["sentence"] or ""
+
+                    st.session_state[
+                        example_key("edit", sense, example, "translation")
+                    ] = original_example["translation"] or ""
+
+            st.session_state["loaded_edit_id"] = selected_id
+
+        st.text_input(
+            "Word or expression",
+            key="edit_headword"
+        )
+
+        col1, col2 = st.columns(2)
+
+        with col1:
+            st.selectbox(
+                "Category",
+                TYPE_OPTIONS,
+                key="edit_type"
+            )
+
+            st.selectbox(
+                "CEFR level",
+                CEFR_OPTIONS,
+                key="edit_cefr"
+            )
+
+        with col2:
+            st.text_input(
+                "Part of speech",
+                key="edit_pos"
+            )
+
+            st.selectbox(
+                "Register",
+                REGISTER_OPTIONS,
+                key="edit_register"
+            )
+
+        st.divider()
+        st.subheader("Meanings and examples")
+
+        display_senses("edit", st.session_state["edit_senses"])
+
+        if st.button("➕ Add another meaning", key="edit_new_sense"):
+            st.session_state["edit_senses"].append(new_sense())
+            st.rerun()
+
+        st.divider()
+
+        if st.button("💾 Update entry", type="primary"):
+
+            senses = collect_senses(
+                "edit",
+                st.session_state["edit_senses"]
+            )
+
+            if not st.session_state["edit_headword"].strip():
+                st.error("Please enter a word or expression.")
+
+            elif not senses or any(not s["definition"] for s in senses):
+                st.error("Every meaning must have an English definition.")
+
+            else:
+
+                updated = database.update_entry_full(
+                    selected_id,
+                    st.session_state["edit_headword"].strip(),
+                    st.session_state["edit_type"],
+                    st.session_state["edit_cefr"],
+                    st.session_state["edit_pos"],
+                    st.session_state["edit_register"],
+                    senses
                 )
 
-                col1, col2 = st.columns(2)
+                if updated:
+                    st.success("Entry updated successfully!")
+                    st.session_state.pop("loaded_edit_id", None)
+                    st.rerun()
 
-                with col1:
-                    new_type = st.selectbox(
-                        "Category",
-                        type_options,
-                        index=type_options.index(entry_type)
-                        if entry_type in type_options else 0,
-                        key=f"type_{entry_id}"
+                else:
+                    st.error(
+                        "The entry could not be updated. "
+                        "Check whether another entry has the same headword."
                     )
-
-                    new_cefr = st.selectbox(
-                        "CEFR level",
-                        cefr_options,
-                        index=cefr_options.index(cefr)
-                        if cefr in cefr_options else 4,
-                        key=f"cefr_{entry_id}"
-                    )
-
-                with col2:
-                    new_pos = st.text_input(
-                        "Part of speech",
-                        value=part_of_speech or "",
-                        key=f"pos_{entry_id}"
-                    )
-
-                    new_register = st.selectbox(
-                        "Register",
-                        register_options,
-                        index=register_options.index(register)
-                        if register in register_options else 0,
-                        key=f"register_{entry_id}"
-                    )
-
-                st.divider()
-                st.subheader("Meaning")
-
-                new_spanish = st.text_input(
-                    "Spanish translation",
-                    value=spanish or "",
-                    key=f"spanish_{entry_id}"
-                )
-
-                new_definition = st.text_area(
-                    "Definition in English",
-                    value=definition or "",
-                    key=f"definition_{entry_id}"
-                )
-
-                st.divider()
-                st.subheader("Example")
-
-                new_sentence = st.text_area(
-                    "Example sentence in English",
-                    value=sentence or "",
-                    key=f"sentence_{entry_id}"
-                )
-
-                new_translation = st.text_input(
-                    "Spanish translation of the example",
-                    value=translation or "",
-                    key=f"translation_{entry_id}"
-                )
-
-                submitted = st.form_submit_button("Update entry")
-
-                if submitted:
-                    if not new_headword.strip() or not new_definition.strip():
-                        st.error("Headword and definition are required.")
-                    else:
-                        updated = database.update_entry(
-                            entry_id,
-                            new_headword,
-                            new_type,
-                            new_cefr,
-                            new_pos,
-                            new_register,
-                            new_spanish,
-                            new_definition,
-                            new_sentence,
-                            new_translation
-                        )
-
-                        if updated:
-                            st.success("Entry updated successfully!")
-                            st.rerun()
-                        else:
-                            st.error(
-                                "Another entry with this headword already exists."
-                            )

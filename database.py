@@ -6,7 +6,9 @@ DB_PATH = Path(__file__).parent / "dictionary.db"
 
 
 def get_connection():
-    return sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
 
 
 def initialise_database():
@@ -44,22 +46,32 @@ def initialise_database():
         """)
 
 
+def headword_exists(headword, exclude_id=None):
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT id, headword FROM entries"
+        ).fetchall()
+
+    target = headword.strip().casefold()
+
+    return any(
+        name.strip().casefold() == target and entry_id != exclude_id
+        for entry_id, name in rows
+    )
+
 
 def add_entry(headword, entry_type, cefr, part_of_speech,
               register, spanish, definition, sentence, translation):
 
     headword = headword.strip()
 
+    if not headword or not definition.strip():
+        return False
+
+    if headword_exists(headword):
+        return False
+
     with get_connection() as conn:
-
-        existing = conn.execute("""
-            SELECT id FROM entries
-            WHERE LOWER(TRIM(headword)) = LOWER(?)
-        """, (headword,)).fetchone()
-
-        if existing:
-            return False
-
         cursor = conn.execute("""
             INSERT INTO entries
             (headword, entry_type, cefr, part_of_speech, register)
@@ -81,77 +93,199 @@ def add_entry(headword, entry_type, cefr, part_of_speech,
                 VALUES (?, ?, ?)
             """, (sense_id, sentence, translation))
 
-        return True
-
+    return True
 
 
 def get_entries():
+    """Return one row per entry, using its first sense and example."""
+
     with get_connection() as conn:
         return conn.execute("""
             SELECT
-                entries.id,
-                entries.headword,
-                entries.entry_type,
-                entries.cefr,
-                senses.spanish,
-                senses.definition,
-                examples.sentence,
-                examples.translation
-            FROM entries
-            LEFT JOIN senses ON entries.id = senses.entry_id
-            LEFT JOIN examples ON senses.id = examples.sense_id
-            ORDER BY entries.headword COLLATE NOCASE
+                e.id,
+                e.headword,
+                e.entry_type,
+                e.cefr,
+                (
+                    SELECT s.spanish
+                    FROM senses s
+                    WHERE s.entry_id = e.id
+                    ORDER BY s.id LIMIT 1
+                ),
+                (
+                    SELECT s.definition
+                    FROM senses s
+                    WHERE s.entry_id = e.id
+                    ORDER BY s.id LIMIT 1
+                ),
+                (
+                    SELECT x.sentence
+                    FROM senses s
+                    JOIN examples x ON x.sense_id = s.id
+                    WHERE s.entry_id = e.id
+                    ORDER BY s.id, x.id LIMIT 1
+                ),
+                (
+                    SELECT x.translation
+                    FROM senses s
+                    JOIN examples x ON x.sense_id = s.id
+                    WHERE s.entry_id = e.id
+                    ORDER BY s.id, x.id LIMIT 1
+                )
+            FROM entries e
+            ORDER BY e.headword COLLATE NOCASE
         """).fetchall()
 
 
 def get_entry_by_id(entry_id):
+    """Legacy function: return the first sense and example."""
+
     with get_connection() as conn:
         return conn.execute("""
             SELECT
-                entries.id,
-                entries.headword,
-                entries.entry_type,
-                entries.cefr,
-                entries.part_of_speech,
-                entries.register,
-                senses.spanish,
-                senses.definition,
-                examples.sentence,
-                examples.translation
-            FROM entries
-            LEFT JOIN senses ON entries.id = senses.entry_id
-            LEFT JOIN examples ON senses.id = examples.sense_id
-            WHERE entries.id = ?
+                e.id, e.headword, e.entry_type, e.cefr,
+                e.part_of_speech, e.register,
+                s.spanish, s.definition,
+                x.sentence, x.translation
+            FROM entries e
+            LEFT JOIN senses s ON s.entry_id = e.id
+            LEFT JOIN examples x ON x.sense_id = s.id
+            WHERE e.id = ?
+            ORDER BY s.id, x.id
             LIMIT 1
         """, (entry_id,)).fetchone()
 
 
-def update_entry(entry_id, headword, entry_type, cefr,
-                 part_of_speech, register, spanish,
-                 definition, sentence, translation):
+def get_entry_details(entry_id):
+    """Return an entry with all its senses and examples."""
+
+    with get_connection() as conn:
+        entry = conn.execute("""
+            SELECT id, headword, entry_type, cefr,
+                   part_of_speech, register
+            FROM entries
+            WHERE id = ?
+        """, (entry_id,)).fetchone()
+
+        if not entry:
+            return None
+
+        senses = conn.execute("""
+            SELECT id, spanish, definition
+            FROM senses
+            WHERE entry_id = ?
+            ORDER BY id
+        """, (entry_id,)).fetchall()
+
+        result = []
+
+        for sense_id, spanish, definition in senses:
+            examples = conn.execute("""
+                SELECT id, sentence, translation
+                FROM examples
+                WHERE sense_id = ?
+                ORDER BY id
+            """, (sense_id,)).fetchall()
+
+            result.append({
+                "id": sense_id,
+                "spanish": spanish or "",
+                "definition": definition or "",
+                "examples": [
+                    {
+                        "id": example_id,
+                        "sentence": sentence,
+                        "translation": translation or ""
+                    }
+                    for example_id, sentence, translation in examples
+                ]
+            })
+
+        return {
+            "id": entry[0],
+            "headword": entry[1],
+            "entry_type": entry[2],
+            "cefr": entry[3],
+            "part_of_speech": entry[4] or "",
+            "register": entry[5] or "",
+            "senses": result
+        }
+
+
+def add_entry_full(headword, entry_type, cefr, part_of_speech,
+                   register, senses):
 
     headword = headword.strip()
 
-    with get_connection() as conn:
+    if not headword or not senses:
+        return False
 
+    if headword_exists(headword):
+        return False
+
+    if any(not sense["definition"].strip() for sense in senses):
+        return False
+
+    with get_connection() as conn:
+        cursor = conn.execute("""
+            INSERT INTO entries
+            (headword, entry_type, cefr, part_of_speech, register)
+            VALUES (?, ?, ?, ?, ?)
+        """, (headword, entry_type, cefr, part_of_speech, register))
+
+        entry_id = cursor.lastrowid
+
+        for sense in senses:
+            cursor = conn.execute("""
+                INSERT INTO senses (entry_id, spanish, definition)
+                VALUES (?, ?, ?)
+            """, (
+                entry_id,
+                sense.get("spanish", ""),
+                sense["definition"].strip()
+            ))
+
+            sense_id = cursor.lastrowid
+
+            for example in sense.get("examples", []):
+                sentence = example.get("sentence", "").strip()
+
+                if sentence:
+                    conn.execute("""
+                        INSERT INTO examples
+                        (sense_id, sentence, translation)
+                        VALUES (?, ?, ?)
+                    """, (
+                        sense_id,
+                        sentence,
+                        example.get("translation", "")
+                    ))
+
+    return True
+
+
+def update_entry_full(entry_id, headword, entry_type, cefr,
+                      part_of_speech, register, senses):
+
+    headword = headword.strip()
+
+    if not headword or not senses:
+        return False
+
+    if headword_exists(headword, exclude_id=entry_id):
+        return False
+
+    if any(not sense["definition"].strip() for sense in senses):
+        return False
+
+    with get_connection() as conn:
         current = conn.execute(
-            "SELECT headword FROM entries WHERE id = ?",
+            "SELECT id FROM entries WHERE id = ?",
             (entry_id,)
         ).fetchone()
 
-        if current is None:
+        if not current:
             return False
-
-        # Prevent changing the entry to another existing headword.
-        if headword.casefold() != current[0].strip().casefold():
-            existing = conn.execute(
-                "SELECT id, headword FROM entries WHERE id != ?",
-                (entry_id,)
-            ).fetchall()
-
-            if any(name.strip().casefold() == headword.casefold()
-                   for _, name in existing):
-                return False
 
         conn.execute("""
             UPDATE entries
@@ -163,40 +297,147 @@ def update_entry(entry_id, headword, entry_type, cefr,
             part_of_speech, register, entry_id
         ))
 
-        sense = conn.execute(
-            "SELECT id FROM senses WHERE entry_id = ? ORDER BY id LIMIT 1",
-            (entry_id,)
-        ).fetchone()
+        existing_senses = {
+            row[0] for row in conn.execute(
+                "SELECT id FROM senses WHERE entry_id = ?",
+                (entry_id,)
+            ).fetchall()
+        }
 
-        if sense:
-            sense_id = sense[0]
-            conn.execute("""
-                UPDATE senses
-                SET spanish = ?, definition = ?
-                WHERE id = ?
-            """, (spanish, definition, sense_id))
-        else:
-            cursor = conn.execute("""
-                INSERT INTO senses (entry_id, spanish, definition)
-                VALUES (?, ?, ?)
-            """, (entry_id, spanish, definition))
-            sense_id = cursor.lastrowid
+        retained_senses = set()
 
-        example = conn.execute(
-            "SELECT id FROM examples WHERE sense_id = ? ORDER BY id LIMIT 1",
-            (sense_id,)
-        ).fetchone()
+        for sense in senses:
+            sense_id = sense.get("id")
 
-        if example:
-            conn.execute("""
-                UPDATE examples
-                SET sentence = ?, translation = ?
-                WHERE id = ?
-            """, (sentence, translation, example[0]))
-        elif sentence.strip():
-            conn.execute("""
-                INSERT INTO examples (sense_id, sentence, translation)
-                VALUES (?, ?, ?)
-            """, (sense_id, sentence, translation))
+            if sense_id in existing_senses:
+                retained_senses.add(sense_id)
 
-        return True
+                conn.execute("""
+                    UPDATE senses
+                    SET spanish = ?, definition = ?
+                    WHERE id = ? AND entry_id = ?
+                """, (
+                    sense.get("spanish", ""),
+                    sense["definition"].strip(),
+                    sense_id,
+                    entry_id
+                ))
+
+                existing_examples = {
+                    row[0] for row in conn.execute(
+                        "SELECT id FROM examples WHERE sense_id = ?",
+                        (sense_id,)
+                    ).fetchall()
+                }
+
+                retained_examples = set()
+
+                for example in sense.get("examples", []):
+                    example_id = example.get("id")
+                    sentence = example.get("sentence", "").strip()
+
+                    if not sentence:
+                        continue
+
+                    if example_id in existing_examples:
+                        retained_examples.add(example_id)
+
+                        conn.execute("""
+                            UPDATE examples
+                            SET sentence = ?, translation = ?
+                            WHERE id = ? AND sense_id = ?
+                        """, (
+                            sentence,
+                            example.get("translation", ""),
+                            example_id,
+                            sense_id
+                        ))
+                    else:
+                        conn.execute("""
+                            INSERT INTO examples
+                            (sense_id, sentence, translation)
+                            VALUES (?, ?, ?)
+                        """, (
+                            sense_id,
+                            sentence,
+                            example.get("translation", "")
+                        ))
+
+                for old_id in existing_examples - retained_examples:
+                    conn.execute(
+                        "DELETE FROM examples WHERE id = ?",
+                        (old_id,)
+                    )
+
+            else:
+                cursor = conn.execute("""
+                    INSERT INTO senses (entry_id, spanish, definition)
+                    VALUES (?, ?, ?)
+                """, (
+                    entry_id,
+                    sense.get("spanish", ""),
+                    sense["definition"].strip()
+                ))
+
+                new_sense_id = cursor.lastrowid
+
+                for example in sense.get("examples", []):
+                    sentence = example.get("sentence", "").strip()
+
+                    if sentence:
+                        conn.execute("""
+                            INSERT INTO examples
+                            (sense_id, sentence, translation)
+                            VALUES (?, ?, ?)
+                        """, (
+                            new_sense_id,
+                            sentence,
+                            example.get("translation", "")
+                        ))
+
+        for old_id in existing_senses - retained_senses:
+            conn.execute(
+                "DELETE FROM examples WHERE sense_id = ?",
+                (old_id,)
+            )
+            conn.execute(
+                "DELETE FROM senses WHERE id = ?",
+                (old_id,)
+            )
+
+    return True
+
+
+# Legacy editing function, retained for the current interface.
+def update_entry(entry_id, headword, entry_type, cefr,
+                 part_of_speech, register, spanish,
+                 definition, sentence, translation):
+
+    details = get_entry_details(entry_id)
+
+    if not details:
+        return False
+
+    senses = details["senses"]
+
+    if senses:
+        senses[0]["spanish"] = spanish
+        senses[0]["definition"] = definition
+        senses[0]["examples"] = [{
+            "sentence": sentence,
+            "translation": translation
+        }] if sentence.strip() else []
+    else:
+        senses = [{
+            "spanish": spanish,
+            "definition": definition,
+            "examples": [{
+                "sentence": sentence,
+                "translation": translation
+            }] if sentence.strip() else []
+        }]
+
+    return update_entry_full(
+        entry_id, headword, entry_type, cefr,
+        part_of_speech, register, senses
+    )
