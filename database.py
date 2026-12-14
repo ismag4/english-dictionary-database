@@ -44,6 +44,32 @@ def initialise_database():
                 FOREIGN KEY (sense_id) REFERENCES senses(id)
             )
         """)
+        
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS relationships (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_entry_id INTEGER NOT NULL,
+                target_entry_id INTEGER NOT NULL,
+                relation_type TEXT NOT NULL,
+                notes TEXT DEFAULT '',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+
+                FOREIGN KEY (source_entry_id)
+                    REFERENCES entries(id),
+
+                FOREIGN KEY (target_entry_id)
+                    REFERENCES entries(id),
+
+                CHECK (source_entry_id != target_entry_id),
+
+                UNIQUE (
+                    source_entry_id,
+                    target_entry_id,
+                    relation_type
+                )
+            )
+        """)
+
 
 
 def headword_exists(headword, exclude_id=None):
@@ -441,3 +467,142 @@ def update_entry(entry_id, headword, entry_type, cefr,
         entry_id, headword, entry_type, cefr,
         part_of_speech, register, senses
     )
+    
+
+RELATION_TYPES = [
+    "Synonym",
+    "Near-synonym",
+    "Antonym",
+    "Collocation",
+    "Word family",
+    "Related expression",
+    "Phrasal verb",
+    "Commonly confused with"
+]
+
+SYMMETRIC_RELATIONS = {
+    "Synonym",
+    "Near-synonym",
+    "Antonym",
+    "Word family",
+    "Related expression",
+    "Commonly confused with"
+}
+
+
+def add_relationship(source_id, target_id, relation_type, notes=""):
+
+    if source_id == target_id:
+        return False
+
+    if relation_type not in RELATION_TYPES:
+        return False
+
+    with get_connection() as conn:
+
+        entries = conn.execute("""
+            SELECT id FROM entries
+            WHERE id IN (?, ?)
+        """, (source_id, target_id)).fetchall()
+
+        if len(entries) != 2:
+            return False
+
+        # Symmetric relations use one canonical direction.
+        if relation_type in SYMMETRIC_RELATIONS:
+            source_id, target_id = sorted(
+                [source_id, target_id]
+            )
+
+        try:
+            conn.execute("""
+                INSERT INTO relationships (
+                    source_entry_id,
+                    target_entry_id,
+                    relation_type,
+                    notes
+                )
+                VALUES (?, ?, ?, ?)
+            """, (
+                source_id,
+                target_id,
+                relation_type,
+                notes.strip()
+            ))
+
+            return True
+
+        except sqlite3.IntegrityError:
+            return False
+
+
+def get_relationships(entry_id):
+
+    with get_connection() as conn:
+
+        rows = conn.execute("""
+            SELECT
+                r.id,
+                CASE
+                    WHEN r.source_entry_id = ?
+                    THEN r.target_entry_id
+                    ELSE r.source_entry_id
+                END,
+                e.headword,
+                r.relation_type,
+                r.notes,
+                CASE
+                    WHEN r.source_entry_id = ?
+                    THEN 'outgoing'
+                    ELSE 'incoming'
+                END
+            FROM relationships r
+            JOIN entries e
+                ON e.id = CASE
+                    WHEN r.source_entry_id = ?
+                    THEN r.target_entry_id
+                    ELSE r.source_entry_id
+                END
+            WHERE r.source_entry_id = ?
+               OR r.target_entry_id = ?
+            ORDER BY r.relation_type, e.headword
+        """, (
+            entry_id,
+            entry_id,
+            entry_id,
+            entry_id,
+            entry_id
+        )).fetchall()
+
+    return [
+        {
+            "id": row[0],
+            "related_entry_id": row[1],
+            "headword": row[2],
+            "relation_type": row[3],
+            "notes": row[4] or "",
+            "direction": row[5]
+        }
+        for row in rows
+    ]
+
+
+def delete_relationship(relationship_id, entry_id):
+
+    with get_connection() as conn:
+
+        cursor = conn.execute("""
+            DELETE FROM relationships
+            WHERE id = ?
+              AND (
+                  source_entry_id = ?
+                  OR target_entry_id = ?
+              )
+        """, (
+            relationship_id,
+            entry_id,
+            entry_id
+        ))
+
+        return cursor.rowcount > 0
+

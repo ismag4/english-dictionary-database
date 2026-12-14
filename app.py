@@ -291,6 +291,7 @@ with tab_add:
                 )
 
 
+
 # ==================================================
 # TAB 2: VOCABULARY LIBRARY
 # ==================================================
@@ -305,17 +306,33 @@ with tab_library:
 
     if entries:
 
+        # Load complete entry information, including all meanings.
+        all_details = [
+            database.get_entry_details(entry[0])
+            for entry in entries
+        ]
+
         search = st.text_input("🔎 Search vocabulary")
 
-        col1, col2 = st.columns(2)
-
         categories = sorted({
-            entry[2] for entry in entries if entry[2]
+            item["entry_type"]
+            for item in all_details
+            if item["entry_type"]
         })
 
         levels = sorted({
-            entry[3] for entry in entries if entry[3]
+            item["cefr"]
+            for item in all_details
+            if item["cefr"]
         })
+
+        registers = sorted({
+            item["register"]
+            for item in all_details
+            if item["register"]
+        })
+
+        col1, col2, col3 = st.columns(3)
 
         with col1:
             selected_category = st.selectbox(
@@ -331,34 +348,44 @@ with tab_library:
                 key="library_level"
             )
 
+        with col3:
+            selected_register = st.selectbox(
+                "Register",
+                ["All"] + registers,
+                key="library_register"
+            )
+
         st.divider()
 
         matching_entries = []
 
-        for entry in entries:
-
-            entry_id, headword, entry_type, cefr = entry[:4]
+        for details in all_details:
 
             if (
                 selected_category != "All"
-                and entry_type != selected_category
+                and details["entry_type"] != selected_category
             ):
                 continue
 
             if (
                 selected_level != "All"
-                and cefr != selected_level
+                and details["cefr"] != selected_level
             ):
                 continue
 
-            details = database.get_entry_details(entry_id)
+            if (
+                selected_register != "All"
+                and details["register"] != selected_register
+            ):
+                continue
 
             searchable_text = [
-                headword or "",
+                details["headword"] or "",
                 details["part_of_speech"] or ""
             ]
 
             for sense in details["senses"]:
+
                 searchable_text.extend([
                     sense["spanish"] or "",
                     sense["definition"] or ""
@@ -379,6 +406,7 @@ with tab_library:
 
         st.write(f"Showing **{len(matching_entries)}** entries")
 
+        
         for details in matching_entries:
 
             with st.expander(
@@ -389,6 +417,11 @@ with tab_library:
                 if details["part_of_speech"]:
                     st.caption(details["part_of_speech"])
 
+                st.caption(
+                    f"Register: {details['register'] or 'Not specified'}"
+                )
+
+                # MEANINGS AND EXAMPLES
                 for index, sense in enumerate(details["senses"]):
 
                     st.markdown(f"**Meaning {index + 1}**")
@@ -402,6 +435,7 @@ with tab_library:
                     )
 
                     for example in sense["examples"]:
+
                         st.markdown(
                             f"- *{example['sentence']}*"
                         )
@@ -411,6 +445,41 @@ with tab_library:
 
                     if index < len(details["senses"]) - 1:
                         st.divider()
+
+                # LEXICAL RELATIONSHIPS
+                relationships = database.get_relationships(details["id"])
+
+                if relationships:
+
+                    st.divider()
+                    st.markdown("**Lexical relationships**")
+
+                    grouped_relationships = {}
+
+                    for relationship in relationships:
+                        relation_type = relationship["relation_type"]
+
+                        grouped_relationships.setdefault(
+                            relation_type, []
+                        ).append(relationship)
+
+                    for relation_type, related_entries in grouped_relationships.items():
+
+                        names = ", ".join(
+                            item["headword"]
+                            for item in related_entries
+                        )
+
+                        st.markdown(
+                            f"- **{relation_type}:** {names}"
+                        )
+
+                        for item in related_entries:
+                            if item["notes"]:
+                                st.caption(
+                                    f"{item['headword']}: {item['notes']}"
+                                )
+
 
     else:
         st.info("Your vocabulary library is empty.")
@@ -570,3 +639,106 @@ with tab_edit:
                         "The entry could not be updated. "
                         "Check whether another entry has the same headword."
                     )
+
+
+        # ------------------------------------------
+        # LEXICAL RELATIONSHIPS
+        # ------------------------------------------
+
+        st.divider()
+        st.subheader("Lexical relationships")
+
+        current_headword = st.session_state["edit_headword"]
+
+        other_entries = [
+            (entry[0], entry[1])
+            for entry in database.get_entries()
+            if entry[0] != selected_id
+        ]
+
+        if other_entries:
+
+            target_labels = {
+                entry_id: headword
+                for entry_id, headword in other_entries
+            }
+
+            st.markdown("**Add a relationship**")
+
+            target_id = st.selectbox(
+                "Related vocabulary",
+                list(target_labels.keys()),
+                format_func=lambda x: target_labels[x],
+                key="relationship_target"
+            )
+
+            relation_type = st.selectbox(
+                "Relationship type",
+                database.RELATION_TYPES,
+                key="relationship_type"
+            )
+
+            relation_notes = st.text_input(
+                "Notes (optional)",
+                key="relationship_notes"
+            )
+
+            if st.button(
+                "➕ Add relationship",
+                key="add_relationship"
+            ):
+
+                added = database.add_relationship(
+                    selected_id,
+                    target_id,
+                    relation_type,
+                    relation_notes
+                )
+
+                if added:
+                    st.success("Relationship added!")
+                    st.rerun()
+                else:
+                    st.warning(
+                        "This relationship already exists "
+                        "or could not be created."
+                    )
+
+        else:
+            st.info(
+                "Add another vocabulary entry before creating relationships."
+            )
+
+        st.divider()
+        st.markdown("**Existing relationships**")
+
+        relationships = database.get_relationships(selected_id)
+
+        if relationships:
+
+            for relationship in relationships:
+
+                col1, col2 = st.columns([5, 1])
+
+                with col1:
+                    st.write(
+                        f"**{relationship['relation_type']}** — "
+                        f"{relationship['headword']}"
+                    )
+
+                    if relationship["notes"]:
+                        st.caption(relationship["notes"])
+
+                with col2:
+                    if st.button(
+                        "🗑️",
+                        key=f"delete_relationship_{relationship['id']}"
+                    ):
+                        database.delete_relationship(
+                            relationship["id"],
+                            selected_id
+                        )
+                        st.rerun()
+
+        else:
+            st.info("No lexical relationships yet.")
