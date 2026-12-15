@@ -977,6 +977,43 @@ CSV_COLUMNS = [
     "synonyms"
 ]
 
+CSV_TYPE_OPTIONS = [
+    "Word",
+    "Phrasal verb",
+    "Prepositional verb",
+    "Collocation",
+    "Idiom",
+    "Fixed expression",
+    "Linking expression",
+    "Grammar structure"
+]
+
+CSV_CEFR_OPTIONS = [
+    "B1",
+    "B2",
+    "C1",
+    "C2",
+    "Unclassified"
+]
+
+CSV_REGISTER_OPTIONS = [
+    "Neutral",
+    "Formal",
+    "Informal",
+    "Conversational"
+]
+
+
+def normalise_option(value, options):
+    """Match an option without case sensitivity."""
+    value = value.strip().casefold()
+
+    for option in options:
+        if value == option.casefold():
+            return option
+
+    return None
+
 
 def preview_csv_import(csv_text):
     """Validate a CSV file and prepare entries without modifying the database."""
@@ -989,7 +1026,13 @@ def preview_csv_import(csv_text):
     if not reader.fieldnames:
         raise ValueError("The CSV file is empty.")
 
-    headers = [h.strip() for h in reader.fieldnames]
+    headers = [
+        header.strip() if header else ""
+        for header in reader.fieldnames
+    ]
+
+    if len(headers) != len(set(headers)):
+        raise ValueError("The CSV contains duplicated column names.")
 
     missing = set(CSV_COLUMNS) - set(headers)
 
@@ -998,16 +1041,32 @@ def preview_csv_import(csv_text):
             f"Missing columns: {', '.join(sorted(missing))}"
         )
 
+    unexpected = set(headers) - set(CSV_COLUMNS)
+
+    if unexpected:
+        raise ValueError(
+            f"Unexpected columns: {', '.join(sorted(unexpected))}"
+        )
+
     groups = {}
     errors = []
 
     for row_number, row in enumerate(reader, start=2):
 
+        if None in row:
+            errors.append(
+                f"Row {row_number}: too many values for the CSV columns."
+            )
+            continue
+
         row = {
             key.strip(): (value or "").strip()
             for key, value in row.items()
-            if key is not None
         }
+
+        # Ignore completely empty rows.
+        if not any(row.values()):
+            continue
 
         headword = row["headword"]
 
@@ -1015,30 +1074,71 @@ def preview_csv_import(csv_text):
             errors.append(f"Row {row_number}: missing headword.")
             continue
 
-        if not row["entry_type"] or not row["spanish"] or not row["definition"]:
+        if not row["spanish"] or not row["definition"]:
             errors.append(
-                f"Row {row_number}: entry type, Spanish translation "
-                "and definition are required."
+                f"Row {row_number}: Spanish translation and "
+                "definition are required."
+            )
+            continue
+
+        # Validate and normalise controlled fields.
+        entry_type = normalise_option(
+            row["entry_type"],
+            CSV_TYPE_OPTIONS
+        )
+
+        cefr = normalise_option(
+            row["cefr"] or "Unclassified",
+            CSV_CEFR_OPTIONS
+        )
+
+        register = (
+            normalise_option(
+                row["register"],
+                CSV_REGISTER_OPTIONS
+            )
+            if row["register"] else None
+        )
+
+        if entry_type is None:
+            errors.append(
+                f"Row {row_number}: invalid entry type "
+                f"'{row['entry_type']}'."
+            )
+            continue
+
+        if cefr is None:
+            errors.append(
+                f"Row {row_number}: invalid CEFR level "
+                f"'{row['cefr']}'."
+            )
+            continue
+
+        if row["register"] and register is None:
+            errors.append(
+                f"Row {row_number}: invalid register "
+                f"'{row['register']}'."
             )
             continue
 
         key = headword.casefold()
 
         metadata = (
-            row["entry_type"],
-            row["cefr"],
-            row["part_of_speech"],
-            row["register"]
+            entry_type,
+            cefr,
+            row["part_of_speech"].casefold(),
+            register or ""
         )
 
         if key not in groups:
             groups[key] = {
                 "headword": headword,
-                "entry_type": row["entry_type"],
-                "cefr": row["cefr"] or None,
+                "entry_type": entry_type,
+                "cefr": cefr,
                 "part_of_speech": row["part_of_speech"] or None,
-                "register": row["register"] or None,
+                "register": register,
                 "senses": [],
+                "sense_keys": set(),
                 "synonyms": set()
             }
 
@@ -1046,14 +1146,28 @@ def preview_csv_import(csv_text):
 
         existing_metadata = (
             group["entry_type"],
-            group["cefr"] or "",
-            group["part_of_speech"] or "",
+            group["cefr"],
+            (group["part_of_speech"] or "").casefold(),
             group["register"] or ""
         )
 
         if metadata != existing_metadata:
             errors.append(
-                f"Row {row_number}: inconsistent metadata for '{headword}'."
+                f"Row {row_number}: inconsistent metadata for "
+                f"'{headword}'."
+            )
+            continue
+
+        # Detect duplicate meanings within the same entry.
+        sense_key = (
+            " ".join(row["spanish"].casefold().split()),
+            " ".join(row["definition"].casefold().split())
+        )
+
+        if sense_key in group["sense_keys"]:
+            errors.append(
+                f"Row {row_number}: duplicated meaning for "
+                f"'{headword}'."
             )
             continue
 
@@ -1090,13 +1204,20 @@ def preview_csv_import(csv_text):
             ]
         })
 
+        group["sense_keys"].add(sense_key)
+
         for synonym in row["synonyms"].split(";"):
             synonym = synonym.strip()
+
             if synonym:
                 group["synonyms"].add(synonym)
 
     if not groups and not errors:
         errors.append("The CSV contains no vocabulary entries.")
+
+    # Remove internal validation-only fields before returning the preview.
+    for group in groups.values():
+        group.pop("sense_keys")
 
     # Check which headwords already exist in the database.
     with get_connection() as conn:
@@ -1118,7 +1239,6 @@ def preview_csv_import(csv_text):
         "duplicates": duplicates,
         "errors": errors
     }
-
 
 def import_csv_entries(preview):
     """Import validated CSV entries without overwriting existing entries."""
