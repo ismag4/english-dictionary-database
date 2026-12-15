@@ -313,6 +313,10 @@ with tab_library:
             database.get_entry_details(entry[0])
             for entry in entries
         ]
+        
+        # Load study progress for both directions.
+        progress_en_es = database.get_study_progress("English → Spanish")
+        progress_es_en = database.get_study_progress("Spanish → English")
 
         search = st.text_input("🔎 Search vocabulary")
 
@@ -430,11 +434,89 @@ with tab_library:
                 st.caption(
                     f"Register: {details['register'] or 'Not specified'}"
                 )
+                
+                # STUDY STATISTICS
+                st.divider()
+                st.markdown("**Study statistics**")
+
+                total_known = 0
+                total_review = 0
+
+                for sense in details["senses"]:
+
+                    en_es = progress_en_es.get(
+                        sense["id"], {"known": 0, "review": 0}
+                    )
+
+                    es_en = progress_es_en.get(
+                        sense["id"], {"known": 0, "review": 0}
+                    )
+
+                    total_known += en_es["known"] + es_en["known"]
+                    total_review += en_es["review"] + es_en["review"]
+
+                col1, col2, col3, col4 = st.columns(4)
+
+                with col1:
+                    st.metric(
+                        "EN → ES · Known",
+                        sum(
+                            progress_en_es.get(s["id"], {}).get("known", 0)
+                            for s in details["senses"]
+                        )
+                    )
+
+                with col2:
+                    st.metric(
+                        "EN → ES · Errors",
+                        sum(
+                            progress_en_es.get(s["id"], {}).get("review", 0)
+                            for s in details["senses"]
+                        )
+                    )
+
+                with col3:
+                    st.metric(
+                        "ES → EN · Known",
+                        sum(
+                            progress_es_en.get(s["id"], {}).get("known", 0)
+                            for s in details["senses"]
+                        )
+                    )
+
+                with col4:
+                    st.metric(
+                        "ES → EN · Errors",
+                        sum(
+                            progress_es_en.get(s["id"], {}).get("review", 0)
+                            for s in details["senses"]
+                        )
+                    )
+
+                st.caption(
+                    f"Combined total: {total_known} correct answers · "
+                    f"{total_review} incorrect answers"
+                )
 
                 # MEANINGS AND EXAMPLES
                 for index, sense in enumerate(details["senses"]):
 
                     st.markdown(f"**Meaning {index + 1}**")
+                    
+                    en_es = progress_en_es.get(
+                        sense["id"], {"known": 0, "review": 0}
+                    )
+
+                    es_en = progress_es_en.get(
+                        sense["id"], {"known": 0, "review": 0}
+                    )
+
+                    st.caption(
+                        f"EN → ES: {en_es['known']} correct / "
+                        f"{en_es['review']} incorrect | "
+                        f"ES → EN: {es_en['known']} correct / "
+                        f"{es_en['review']} incorrect"
+                    )
 
                     st.write(
                         f"Spanish: {sense['spanish'] or '—'}"
@@ -817,6 +899,15 @@ with tab_study:
         key="study_status_filter"
     )
     
+    order_filter = st.selectbox(
+        "Card order",
+        [
+            "Random order",
+            "Prioritise difficult cards"
+        ],
+        key="study_order_filter"
+    )
+    
     # ------------------------------------------
     # STUDY DIRECTION
     # ------------------------------------------
@@ -837,7 +928,8 @@ with tab_study:
         category_filter,
         cefr_filter,
         status_filter,
-        direction
+        direction,
+        order_filter
     )
 
     if st.session_state.get("study_filter_signature") != current_filters:
@@ -909,7 +1001,22 @@ with tab_study:
                     "definition": sense["definition"]
                 })
 
+        # Randomise cards first, preserving random order in case of ties.
         random.shuffle(cards)
+
+        if order_filter == "Prioritise difficult cards":
+
+            cards.sort(
+                key=lambda card: (
+                    -progress.get(
+                        card["sense_id"], {}
+                    ).get("review", 0),
+
+                    progress.get(
+                        card["sense_id"], {}
+                    ).get("known", 0)
+                )
+            )
 
         st.session_state["study_cards"] = cards
         st.session_state["study_index"] = 0
