@@ -1,6 +1,7 @@
 
 import uuid
 import random
+import hashlib
 
 import streamlit as st
 import database
@@ -237,11 +238,12 @@ def get_learning_status(details, progress_en_es, progress_es_en):
 # TABS
 # --------------------------------------------------
 
-tab_add, tab_library, tab_edit, tab_study = st.tabs([
+tab_add, tab_library, tab_edit, tab_study, tab_backup = st.tabs([
     "➕ Add vocabulary",
     "📖 My vocabulary",
     "✏️ Edit vocabulary",
-    "🧠 Study"
+    "🧠 Study",
+    "💾 Backup"
 ])
 
 
@@ -362,6 +364,61 @@ with tab_library:
         progress_en_es = database.get_study_progress("English → Spanish")
         progress_es_en = database.get_study_progress("Spanish → English")
 
+        # GENERAL LEARNING STATISTICS
+        status_counts = {
+            "New": 0,
+            "Learning": 0,
+            "Reviewing": 0,
+            "Mastered": 0
+        }
+
+        for details in all_details:
+            status = get_learning_status(
+                details,
+                progress_en_es,
+                progress_es_en
+            )
+            status_counts[status] += 1
+
+        total_entries = len(all_details)
+
+        mastered_percentage = (
+            status_counts["Mastered"] / total_entries
+            if total_entries > 0 else 0
+        )
+        
+        st.divider()
+        st.subheader("📊 Learning overview")
+
+        col1, col2, col3, col4 = st.columns(4)
+
+        with col1:
+            st.badge("New", color="orange")
+            st.metric("New entries", status_counts["New"])
+
+        with col2:
+            st.badge("Learning", color="red")
+            st.metric("Learning entries", status_counts["Learning"])
+
+        with col3:
+            st.badge("Reviewing", color="green")
+            st.metric("Reviewing entries", status_counts["Reviewing"])
+
+        with col4:
+            st.badge("Mastered", color="violet")
+            st.metric("Mastered entries", status_counts["Mastered"])
+
+        st.markdown("**Vocabulary mastered**")
+
+        st.progress(mastered_percentage)
+
+        st.caption(
+            f"{mastered_percentage:.1%} of your vocabulary mastered "
+            f"({status_counts['Mastered']} / {total_entries} entries)"
+        )
+
+        st.divider()
+
         search = st.text_input("🔎 Search vocabulary")
 
         categories = sorted({
@@ -382,7 +439,7 @@ with tab_library:
             if item["register"]
         })
 
-        col1, col2, col3 = st.columns(3)
+        col1, col2, col3, col4 = st.columns(4)
 
         with col1:
             selected_category = st.selectbox(
@@ -403,6 +460,19 @@ with tab_library:
                 "Register",
                 ["All"] + registers,
                 key="library_register"
+            )
+            
+        with col4:
+            selected_status = st.selectbox(
+                "Learning status",
+                [
+                    "All statuses",
+                    "New",
+                    "Learning",
+                    "Reviewing",
+                    "Mastered"
+                ],
+                key="library_status"
             )
 
         st.divider()
@@ -428,6 +498,18 @@ with tab_library:
                 and details["register"] != selected_register
             ):
                 continue
+            
+            learning_status = get_learning_status(
+                details,
+                progress_en_es,
+                progress_es_en
+            )
+
+            if (
+                selected_status != "All statuses"
+                and learning_status != selected_status
+            ):
+                continue            
 
             searchable_text = [
                 details["headword"] or "",
@@ -1195,3 +1277,94 @@ with tab_study:
                     st.session_state["study_answer_visible"] = True
 
                     st.rerun()
+
+# ==================================================
+# TAB 5: BACKUP
+# ==================================================
+
+with tab_backup:
+
+    st.header("Database backup")
+
+    st.write(
+        "Export your complete vocabulary database "
+        "or download a backup for safekeeping."
+    )
+
+    st.divider()
+
+    st.subheader("Export database")
+
+    backup_json = database.export_database_json()
+
+    st.download_button(
+        label="⬇️ Download complete backup (JSON)",
+        data=backup_json,
+        file_name="english_dictionary_backup.json",
+        mime="application/json",
+        type="primary"
+    )
+
+    st.caption(
+        "The backup includes entries, meanings, examples, "
+        "lexical relationships and study statistics."
+    )
+    
+    st.divider()
+
+    st.subheader("Restore database")
+
+    st.warning(
+        "Restoring a backup will replace all the vocabulary "
+        "and study statistics currently in your database. "
+        "Download your current backup first if you want to keep it."
+    )
+
+    uploaded_file = st.file_uploader(
+        "Select a JSON backup",
+        type=["json"],
+        key="backup_uploader"
+    )
+
+    if uploaded_file is not None:
+
+        try:
+            uploaded_bytes = uploaded_file.getvalue()
+            uploaded_json = uploaded_bytes.decode("utf-8")
+
+            counts = database.validate_backup_json(uploaded_json)
+
+            st.success("Backup validated successfully.")
+
+            st.write("**Backup contents:**")
+
+            st.write(f"- Vocabulary entries: {counts['entries']}")
+            st.write(f"- Meanings: {counts['senses']}")
+            st.write(f"- Examples: {counts['examples']}")
+            st.write(f"- Relationships: {counts['relationships']}")
+            st.write(f"- Study records: {counts['study_progress']}")
+
+            file_hash = hashlib.sha256(uploaded_bytes).hexdigest()[:12]
+
+            confirmed = st.checkbox(
+                "I understand that restoring this backup will replace all current data.",
+                key=f"restore_confirm_{file_hash}"
+            )
+
+            if st.button(
+                "Restore database",
+                type="primary",
+                disabled=not confirmed,
+                key="restore_database_button"
+            ):
+                try:
+                    database.import_database_json(uploaded_json)
+
+                    st.success("Database restored successfully.")
+                    st.rerun()
+
+                except Exception as error:
+                    st.error(f"Restore failed: {error}")
+
+        except (ValueError, UnicodeDecodeError) as error:
+            st.error(f"Invalid backup: {error}")    

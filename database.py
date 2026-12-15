@@ -1,6 +1,7 @@
 
 import sqlite3
 from pathlib import Path
+import json
 
 DB_PATH = Path(__file__).parent / "dictionary.db"
 
@@ -720,3 +721,242 @@ def get_study_progress(direction):
         }
         for row in rows
     }
+
+def export_database_json():
+    """Export the complete database to a portable JSON string."""
+
+    tables = [
+        "entries",
+        "senses",
+        "examples",
+        "relationships",
+        "study_progress"
+    ]
+
+    backup = {
+        "format": "english_dictionary_backup",
+        "version": 1,
+        "tables": {}
+    }
+
+    with get_connection() as conn:
+
+        for table in tables:
+            columns = [
+                row[1]
+                for row in conn.execute(
+                    f"PRAGMA table_info({table})"
+                ).fetchall()
+            ]
+
+            rows = conn.execute(
+                f"SELECT * FROM {table}"
+            ).fetchall()
+
+            backup["tables"][table] = [
+                dict(zip(columns, row))
+                for row in rows
+            ]
+
+    return json.dumps(
+        backup,
+        ensure_ascii=False,
+        indent=4
+    )
+    
+# ==================================================
+# JSON BACKUP IMPORT
+# ==================================================
+
+BACKUP_TABLES = {
+    "entries": [
+        "id", "headword", "entry_type", "cefr",
+        "part_of_speech", "register", "created_at"
+    ],
+    "senses": [
+        "id", "entry_id", "spanish", "definition"
+    ],
+    "examples": [
+        "id", "sense_id", "sentence", "translation"
+    ],
+    "relationships": [
+        "id", "source_entry_id", "target_entry_id",
+        "relation_type", "notes", "created_at"
+    ],
+    "study_progress": [
+        "id", "sense_id", "direction",
+        "known_count", "review_count", "last_reviewed_at"
+    ]
+}
+
+
+def _parse_and_validate_backup(json_text):
+    """Parse and validate a complete dictionary backup."""
+
+    try:
+        backup = json.loads(json_text)
+    except (json.JSONDecodeError, TypeError):
+        raise ValueError("The selected file is not valid JSON.")
+
+    if not isinstance(backup, dict):
+        raise ValueError("Invalid backup structure.")
+
+    if backup.get("format") != "english_dictionary_backup":
+        raise ValueError("This file is not an English Dictionary backup.")
+
+    if backup.get("version") != 1:
+        raise ValueError("Unsupported backup version.")
+
+    tables = backup.get("tables")
+
+    if not isinstance(tables, dict):
+        raise ValueError("The backup does not contain valid tables.")
+
+    if set(tables.keys()) != set(BACKUP_TABLES.keys()):
+        raise ValueError("The backup is incomplete or contains unexpected tables.")
+
+    for table, columns in BACKUP_TABLES.items():
+
+        rows = tables[table]
+
+        if not isinstance(rows, list):
+            raise ValueError(f"Invalid data in table: {table}")
+
+        for row in rows:
+
+            if not isinstance(row, dict):
+                raise ValueError(f"Invalid row in table: {table}")
+
+            if set(row.keys()) != set(columns):
+                raise ValueError(f"Unexpected columns in table: {table}")
+
+    # Check primary keys and required values.
+
+    for table in BACKUP_TABLES:
+        ids = [row["id"] for row in tables[table]]
+
+        if any(type(value) is not int or value <= 0 for value in ids):
+            raise ValueError(f"Invalid ID in table: {table}")
+
+        if len(ids) != len(set(ids)):
+            raise ValueError(f"Duplicate IDs in table: {table}")
+
+    entries = tables["entries"]
+    senses = tables["senses"]
+    examples = tables["examples"]
+    relationships = tables["relationships"]
+    progress = tables["study_progress"]
+
+    entry_ids = {row["id"] for row in entries}
+    sense_ids = {row["id"] for row in senses}
+
+    headwords = []
+
+    for row in entries:
+        if not isinstance(row["headword"], str) or not row["headword"].strip():
+            raise ValueError("An entry has an empty or invalid headword.")
+
+        if not isinstance(row["entry_type"], str) or not row["entry_type"].strip():
+            raise ValueError("An entry has an invalid entry type.")
+
+        headwords.append(row["headword"].strip().casefold())
+
+    if len(headwords) != len(set(headwords)):
+        raise ValueError("The backup contains duplicate headwords.")
+
+    for row in senses:
+        if row["entry_id"] not in entry_ids:
+            raise ValueError("A meaning refers to a non-existent entry.")
+
+    for row in examples:
+        if row["sense_id"] not in sense_ids:
+            raise ValueError("An example refers to a non-existent meaning.")
+
+    for row in relationships:
+        if (
+            row["source_entry_id"] not in entry_ids
+            or row["target_entry_id"] not in entry_ids
+        ):
+            raise ValueError("A relationship refers to a non-existent entry.")
+
+        if row["source_entry_id"] == row["target_entry_id"]:
+            raise ValueError("An entry cannot be related to itself.")
+
+        if row["relation_type"] not in RELATION_TYPES:
+            raise ValueError("The backup contains an unknown relationship type.")
+
+    valid_directions = {
+        "English → Spanish",
+        "Spanish → English"
+    }
+
+    for row in progress:
+        if row["sense_id"] not in sense_ids:
+            raise ValueError("Study statistics refer to a non-existent meaning.")
+
+        if row["direction"] not in valid_directions:
+            raise ValueError("The backup contains an invalid study direction.")
+
+        for field in ("known_count", "review_count"):
+            value = row[field]
+
+            if type(value) is not int or value < 0:
+                raise ValueError("The backup contains invalid study statistics.")
+
+    return backup
+
+
+def validate_backup_json(json_text):
+    """Validate a backup and return its entry counts."""
+
+    backup = _parse_and_validate_backup(json_text)
+
+    return {
+        table: len(rows)
+        for table, rows in backup["tables"].items()
+    }
+
+
+def import_database_json(json_text):
+    """Replace the current database with a validated JSON backup."""
+
+    backup = _parse_and_validate_backup(json_text)
+    tables = backup["tables"]
+
+    # The transaction is rolled back automatically if an insertion fails.
+    with get_connection() as conn:
+
+        # Delete existing data in foreign-key-safe order.
+        conn.execute("DELETE FROM study_progress")
+        conn.execute("DELETE FROM examples")
+        conn.execute("DELETE FROM relationships")
+        conn.execute("DELETE FROM senses")
+        conn.execute("DELETE FROM entries")
+
+        # Restore data in parent-to-child order.
+        for table in (
+            "entries",
+            "senses",
+            "examples",
+            "relationships",
+            "study_progress"
+        ):
+            columns = BACKUP_TABLES[table]
+
+            if not tables[table]:
+                continue
+
+            column_sql = ", ".join(columns)
+            placeholders = ", ".join("?" for _ in columns)
+
+            query = (
+                f"INSERT INTO {table} ({column_sql}) "
+                f"VALUES ({placeholders})"
+            )
+
+            values = [
+                tuple(row[column] for column in columns)
+                for row in tables[table]
+            ]
+
+            conn.executemany(query, values)
