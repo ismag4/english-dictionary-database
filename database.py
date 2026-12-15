@@ -69,6 +69,29 @@ def initialise_database():
                 )
             )
         """)
+        
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS study_progress (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sense_id INTEGER NOT NULL,
+                direction TEXT NOT NULL
+                    CHECK (
+                        direction IN (
+                            'English → Spanish',
+                            'Spanish → English'
+                        )
+                    ),
+                known_count INTEGER NOT NULL DEFAULT 0,
+                review_count INTEGER NOT NULL DEFAULT 0,
+                last_reviewed_at TIMESTAMP,
+
+                FOREIGN KEY (sense_id)
+                    REFERENCES senses(id)
+                    ON DELETE CASCADE,
+
+                UNIQUE (sense_id, direction)
+            )
+        """)
 
 
 
@@ -606,3 +629,72 @@ def delete_relationship(relationship_id, entry_id):
 
         return cursor.rowcount > 0
 
+def record_study_result(sense_id, direction, known):
+
+    if direction not in [
+        "English → Spanish",
+        "Spanish → English"
+    ]:
+        return False
+
+    known_increment = 1 if known else 0
+    review_increment = 0 if known else 1
+
+    with get_connection() as conn:
+
+        conn.execute("""
+            INSERT INTO study_progress (
+                sense_id,
+                direction,
+                known_count,
+                review_count,
+                last_reviewed_at
+            )
+            VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+
+            ON CONFLICT(sense_id, direction)
+            DO UPDATE SET
+                known_count = known_count + excluded.known_count,
+                review_count = review_count + excluded.review_count,
+                last_reviewed_at = CURRENT_TIMESTAMP
+        """, (
+            sense_id,
+            direction,
+            known_increment,
+            review_increment
+        ))
+
+    return True
+
+
+def get_study_stats():
+
+    with get_connection() as conn:
+
+        rows = conn.execute("""
+            SELECT
+                direction,
+                SUM(known_count),
+                SUM(review_count)
+            FROM study_progress
+            GROUP BY direction
+        """).fetchall()
+
+    stats = {
+        "English → Spanish": {
+            "known": 0,
+            "review": 0
+        },
+        "Spanish → English": {
+            "known": 0,
+            "review": 0
+        }
+    }
+
+    for direction, known, review in rows:
+        stats[direction] = {
+            "known": known or 0,
+            "review": review or 0
+        }
+
+    return stats

@@ -761,6 +761,24 @@ with tab_edit:
 with tab_study:
 
     st.header("Study with flashcards")
+    
+    st.subheader("Study progress")
+
+    stats = database.get_study_stats()
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        st.markdown("**English → Spanish**")
+        st.metric("Known", stats["English → Spanish"]["known"])
+        st.metric("Needs review", stats["English → Spanish"]["review"])
+
+    with col2:
+        st.markdown("**Spanish → English**")
+        st.metric("Known", stats["Spanish → English"]["known"])
+        st.metric("Needs review", stats["Spanish → English"]["review"])
+
+    st.divider()
 
     direction = st.radio(
         "Study direction",
@@ -783,6 +801,8 @@ with tab_study:
                 if sense["spanish"] and details["headword"]:
 
                     cards.append({
+                        "entry_id": details["id"],
+                        "sense_id": sense["id"],
                         "headword": details["headword"],
                         "spanish": sense["spanish"],
                         "definition": sense["definition"]
@@ -806,6 +826,7 @@ with tab_study:
 
         index = st.session_state["study_index"]
 
+        
         if index >= len(cards):
 
             st.success("Study session completed!")
@@ -839,23 +860,25 @@ with tab_study:
                 st.divider()
 
                 if direction == "English → Spanish":
-
                     st.markdown(
                         f"**Spanish:** {card['spanish']}"
                     )
-
                 else:
-
                     st.markdown(
                         f"**English:** {card['headword']}"
                     )
-
                     st.caption(card["definition"])
 
                 col1, col2 = st.columns(2)
 
                 with col1:
                     if st.button("✓ I knew it", use_container_width=True):
+
+                        database.record_study_result(
+                            card["sense_id"],
+                            direction,
+                            known=True
+                        )
 
                         st.session_state["study_known"] += 1
                         st.session_state["study_index"] += 1
@@ -865,7 +888,17 @@ with tab_study:
                 with col2:
                     if st.button("✗ Review again", use_container_width=True):
 
+                        database.record_study_result(
+                            card["sense_id"],
+                            direction,
+                            known=False
+                        )
+
                         st.session_state["study_review"] += 1
+
+                        # Move the failed card to the end of the deck.
+                        st.session_state["study_cards"].append(card)
+
                         st.session_state["study_index"] += 1
                         st.session_state["study_answer_visible"] = False
                         st.rerun()
