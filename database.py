@@ -2,6 +2,8 @@
 import sqlite3
 from pathlib import Path
 import json
+import csv
+import io
 
 DB_PATH = Path(__file__).parent / "dictionary.db"
 
@@ -960,3 +962,298 @@ def import_database_json(json_text):
             ]
 
             conn.executemany(query, values)
+            
+
+CSV_COLUMNS = [
+    "headword",
+    "entry_type",
+    "cefr",
+    "part_of_speech",
+    "register",
+    "spanish",
+    "definition",
+    "examples",
+    "translations",
+    "synonyms"
+]
+
+
+def preview_csv_import(csv_text):
+    """Validate a CSV file and prepare entries without modifying the database."""
+
+    reader = csv.DictReader(
+        io.StringIO(csv_text.lstrip("\ufeff")),
+        delimiter=";"
+    )
+
+    if not reader.fieldnames:
+        raise ValueError("The CSV file is empty.")
+
+    headers = [h.strip() for h in reader.fieldnames]
+
+    missing = set(CSV_COLUMNS) - set(headers)
+
+    if missing:
+        raise ValueError(
+            f"Missing columns: {', '.join(sorted(missing))}"
+        )
+
+    groups = {}
+    errors = []
+
+    for row_number, row in enumerate(reader, start=2):
+
+        row = {
+            key.strip(): (value or "").strip()
+            for key, value in row.items()
+            if key is not None
+        }
+
+        headword = row["headword"]
+
+        if not headword:
+            errors.append(f"Row {row_number}: missing headword.")
+            continue
+
+        if not row["entry_type"] or not row["spanish"] or not row["definition"]:
+            errors.append(
+                f"Row {row_number}: entry type, Spanish translation "
+                "and definition are required."
+            )
+            continue
+
+        key = headword.casefold()
+
+        metadata = (
+            row["entry_type"],
+            row["cefr"],
+            row["part_of_speech"],
+            row["register"]
+        )
+
+        if key not in groups:
+            groups[key] = {
+                "headword": headword,
+                "entry_type": row["entry_type"],
+                "cefr": row["cefr"] or None,
+                "part_of_speech": row["part_of_speech"] or None,
+                "register": row["register"] or None,
+                "senses": [],
+                "synonyms": set()
+            }
+
+        group = groups[key]
+
+        existing_metadata = (
+            group["entry_type"],
+            group["cefr"] or "",
+            group["part_of_speech"] or "",
+            group["register"] or ""
+        )
+
+        if metadata != existing_metadata:
+            errors.append(
+                f"Row {row_number}: inconsistent metadata for '{headword}'."
+            )
+            continue
+
+        examples = [
+            item.strip()
+            for item in row["examples"].split("||")
+            if item.strip()
+        ]
+
+        translations = [
+            item.strip()
+            for item in row["translations"].split("||")
+        ]
+
+        if translations == [""]:
+            translations = [""] * len(examples)
+
+        if len(examples) != len(translations):
+            errors.append(
+                f"Row {row_number}: the number of examples and "
+                "translations does not match."
+            )
+            continue
+
+        group["senses"].append({
+            "spanish": row["spanish"],
+            "definition": row["definition"],
+            "examples": [
+                {
+                    "sentence": sentence,
+                    "translation": translation
+                }
+                for sentence, translation in zip(examples, translations)
+            ]
+        })
+
+        for synonym in row["synonyms"].split(";"):
+            synonym = synonym.strip()
+            if synonym:
+                group["synonyms"].add(synonym)
+
+    if not groups and not errors:
+        errors.append("The CSV contains no vocabulary entries.")
+
+    # Check which headwords already exist in the database.
+    with get_connection() as conn:
+        existing = {
+            row[0].casefold()
+            for row in conn.execute(
+                "SELECT headword FROM entries"
+            ).fetchall()
+        }
+
+    duplicates = [
+        group["headword"]
+        for key, group in groups.items()
+        if key in existing
+    ]
+
+    return {
+        "entries": list(groups.values()),
+        "duplicates": duplicates,
+        "errors": errors
+    }
+
+
+def import_csv_entries(preview):
+    """Import validated CSV entries without overwriting existing entries."""
+
+    if preview["errors"]:
+        raise ValueError(
+            "The CSV contains validation errors. "
+            "Correct them before importing."
+        )
+
+    imported = 0
+    relationships_added = 0
+    unresolved_synonyms = 0
+
+    with get_connection() as conn:
+
+        # Get existing vocabulary.
+        existing_rows = conn.execute(
+            "SELECT id, headword FROM entries"
+        ).fetchall()
+
+        entry_ids = {
+            headword.casefold(): entry_id
+            for entry_id, headword in existing_rows
+        }
+
+        # Insert new entries and their meanings.
+        for group in preview["entries"]:
+
+            key = group["headword"].casefold()
+
+            if key in entry_ids:
+                continue
+
+            cursor = conn.execute(
+                """
+                INSERT INTO entries (
+                    headword,
+                    entry_type,
+                    cefr,
+                    part_of_speech,
+                    register
+                )
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    group["headword"],
+                    group["entry_type"],
+                    group["cefr"],
+                    group["part_of_speech"],
+                    group["register"]
+                )
+            )
+
+            entry_id = cursor.lastrowid
+            entry_ids[key] = entry_id
+
+            for sense in group["senses"]:
+
+                cursor = conn.execute(
+                    """
+                    INSERT INTO senses (
+                        entry_id,
+                        spanish,
+                        definition
+                    )
+                    VALUES (?, ?, ?)
+                    """,
+                    (
+                        entry_id,
+                        sense["spanish"],
+                        sense["definition"]
+                    )
+                )
+
+                sense_id = cursor.lastrowid
+
+                for example in sense["examples"]:
+                    conn.execute(
+                        """
+                        INSERT INTO examples (
+                            sense_id,
+                            sentence,
+                            translation
+                        )
+                        VALUES (?, ?, ?)
+                        """,
+                        (
+                            sense_id,
+                            example["sentence"],
+                            example["translation"]
+                        )
+                    )
+
+            imported += 1
+
+        # Create synonym relationships when both entries exist.
+        for group in preview["entries"]:
+
+            source_id = entry_ids.get(
+                group["headword"].casefold()
+            )
+
+            for synonym in group["synonyms"]:
+
+                target_id = entry_ids.get(synonym.casefold())
+
+                if target_id is None:
+                    unresolved_synonyms += 1
+                    continue
+
+                if source_id == target_id:
+                    continue
+
+                first_id, second_id = sorted(
+                    (source_id, target_id)
+                )
+
+                cursor = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO relationships (
+                        source_entry_id,
+                        target_entry_id,
+                        relation_type
+                    )
+                    VALUES (?, ?, 'Synonym')
+                    """,
+                    (first_id, second_id)
+                )
+
+                relationships_added += cursor.rowcount
+
+    return {
+        "imported": imported,
+        "relationships_added": relationships_added,
+        "unresolved_synonyms": unresolved_synonyms,
+        "duplicates": preview["duplicates"]
+    }

@@ -2,6 +2,8 @@
 import uuid
 import random
 import hashlib
+import csv
+import io
 
 import streamlit as st
 import database
@@ -1367,4 +1369,179 @@ with tab_backup:
                     st.error(f"Restore failed: {error}")
 
         except (ValueError, UnicodeDecodeError) as error:
-            st.error(f"Invalid backup: {error}")    
+            st.error(f"Invalid backup: {error}")
+            
+####### CSV #######
+
+    st.divider()
+
+    st.subheader("CSV import template")
+
+    csv_buffer = io.StringIO()
+
+    writer = csv.writer(
+        csv_buffer,
+        delimiter=";",
+        quoting=csv.QUOTE_MINIMAL
+    )
+
+    writer.writerow([
+        "headword",
+        "entry_type",
+        "cefr",
+        "part_of_speech",
+        "register",
+        "spanish",
+        "definition",
+        "examples",
+        "translations",
+        "synonyms"
+    ])
+
+    writer.writerow([
+        "postpone",
+        "Word",
+        "B2",
+        "verb",
+        "neutral",
+        "posponer",
+        "to arrange for something to happen at a later time",
+        "I had to postpone the meeting || They postponed the decision",
+        "Tuve que aplazar la reunión || Aplazaron la decisión",
+        "put off;delay"
+    ])
+
+    csv_template = "\ufeff" + csv_buffer.getvalue()
+
+    st.download_button(
+        label="⬇️ Download CSV template",
+        data=csv_template,
+        file_name="vocabulary_template.csv",
+        mime="text/csv"
+    )                
+
+    st.divider()
+
+    st.subheader("Import vocabulary from CSV")
+
+    st.write(
+        "Upload a CSV file prepared using the dictionary template."
+    )
+
+    uploaded_file = st.file_uploader(
+        "Choose a CSV file",
+        type=["csv"],
+        key="csv_import_uploader"
+    )
+
+    if uploaded_file is not None:
+
+        raw_csv = uploaded_file.getvalue()
+        file_hash = hashlib.sha256(raw_csv).hexdigest()[:12]
+
+        try:
+            csv_text = raw_csv.decode("utf-8-sig")
+            preview = database.preview_csv_import(csv_text)
+
+            st.divider()
+            st.subheader("Import preview")
+
+            entries = preview["entries"]
+            duplicates = preview["duplicates"]
+            errors = preview["errors"]
+
+            new_count = len(entries) - len(duplicates)
+            meaning_count = sum(
+                len(entry["senses"]) for entry in entries
+            )
+
+            col1, col2, col3 = st.columns(3)
+
+            col1.metric("Entries in CSV", len(entries))
+            col2.metric("New entries", new_count)
+            col3.metric("Meanings", meaning_count)
+
+            if duplicates:
+                st.warning(
+                    f"{len(duplicates)} existing entries detected. "
+                    "They will not be imported again."
+                )
+
+                with st.expander("View duplicates"):
+                    for word in duplicates:
+                        st.write(f"• {word}")
+
+            if errors:
+                st.error(
+                    f"The CSV contains {len(errors)} validation error(s)."
+                )
+
+                for error in errors:
+                    st.write(f"• {error}")
+
+            if entries:
+                preview_table = [
+                    {
+                        "Headword": entry["headword"],
+                        "Type": entry["entry_type"],
+                        "CEFR": entry["cefr"],
+                        "Meanings": len(entry["senses"]),
+                        "Synonyms": "; ".join(
+                            sorted(entry["synonyms"])
+                        )
+                    }
+                    for entry in entries
+                ]
+
+                st.dataframe(
+                    preview_table,
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+            if not errors:
+
+                confirmed = st.checkbox(
+                    "I have reviewed the data and confirm the import.",
+                    key=f"csv_confirm_{file_hash}"
+                )
+
+                if st.button(
+                    "Import vocabulary",
+                    type="primary",
+                    disabled=not confirmed,
+                    key=f"csv_import_button_{file_hash}"
+                ):
+
+                    try:
+                        result = database.import_csv_entries(preview)
+
+                        st.success("CSV import completed successfully.")
+
+                        col1, col2, col3 = st.columns(3)
+
+                        col1.metric(
+                            "Entries imported",
+                            result["imported"]
+                        )
+
+                        col2.metric(
+                            "Synonym relationships added",
+                            result["relationships_added"]
+                        )
+
+                        col3.metric(
+                            "Unresolved synonyms",
+                            result["unresolved_synonyms"]
+                        )
+
+                        st.info(
+                            "Existing entries were not overwritten. "
+                            "Unresolved synonyms were skipped."
+                        )
+
+                    except Exception as error:
+                        st.error(f"Import failed: {error}")
+
+        except (UnicodeDecodeError, ValueError) as error:
+            st.error(f"Could not read the CSV file: {error}")
