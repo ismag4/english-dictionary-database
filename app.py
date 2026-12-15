@@ -754,6 +754,7 @@ with tab_edit:
             st.info("No lexical relationships yet.")
 
 
+
 # ==================================================
 # TAB 4: STUDY WITH FLASHCARDS
 # ==================================================
@@ -761,7 +762,11 @@ with tab_edit:
 with tab_study:
 
     st.header("Study with flashcards")
-    
+
+    # ------------------------------------------
+    # STUDY STATISTICS
+    # ------------------------------------------
+
     st.subheader("Study progress")
 
     stats = database.get_study_stats()
@@ -780,33 +785,129 @@ with tab_study:
 
     st.divider()
 
+    # ------------------------------------------
+    # STUDY FILTERS
+    # ------------------------------------------
+
+    st.subheader("Study filters")
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        category_filter = st.selectbox(
+            "Category",
+            ["All categories"] + TYPE_OPTIONS,
+            key="study_category_filter"
+        )
+
+    with col2:
+        cefr_filter = st.selectbox(
+            "CEFR level",
+            ["All levels"] + CEFR_OPTIONS,
+            key="study_cefr_filter"
+        )
+            
+    status_filter = st.selectbox(
+        "Learning status",
+        [
+            "All cards",
+            "Not studied",
+            "Previously incorrect"
+        ],
+        key="study_status_filter"
+    )
+    
+    # ------------------------------------------
+    # STUDY DIRECTION
+    # ------------------------------------------
+
     direction = st.radio(
         "Study direction",
         ["English → Spanish", "Spanish → English"],
         horizontal=True,
         key="study_direction"
     )
+    
+    # ------------------------------------------
+    # STUDY FILTERS - part 2
+    # ------------------------------------------    
 
-    # Create the deck once per session
+   
+    current_filters = (
+        category_filter,
+        cefr_filter,
+        status_filter,
+        direction
+    )
+
+    if st.session_state.get("study_filter_signature") != current_filters:
+
+        for key in [
+            "study_cards",
+            "study_index",
+            "study_answer_visible",
+            "study_known",
+            "study_review"
+        ]:
+            st.session_state.pop(key, None)
+
+        st.session_state["study_filter_signature"] = current_filters
+
+
+    st.divider()
+
+    # ------------------------------------------
+    # CREATE THE DECK
+    # ------------------------------------------
+
+    
     if "study_cards" not in st.session_state:
 
         cards = []
+
+        progress = database.get_study_progress(direction)
 
         for entry in database.get_entries():
 
             details = database.get_entry_details(entry[0])
 
+            if (
+                category_filter != "All categories"
+                and details["entry_type"] != category_filter
+            ):
+                continue
+
+            if (
+                cefr_filter != "All levels"
+                and details["cefr"] != cefr_filter
+            ):
+                continue
+
             for sense in details["senses"]:
 
-                if sense["spanish"] and details["headword"]:
+                if not sense["spanish"] or not details["headword"]:
+                    continue
 
-                    cards.append({
-                        "entry_id": details["id"],
-                        "sense_id": sense["id"],
-                        "headword": details["headword"],
-                        "spanish": sense["spanish"],
-                        "definition": sense["definition"]
-                    })
+                sense_progress = progress.get(sense["id"])
+
+                if status_filter == "Not studied" and sense_progress is not None:
+                    continue
+
+                if status_filter == "Previously incorrect":
+
+                    if (
+                        sense_progress is None
+                        or sense_progress["review"] == 0
+                    ):
+                        continue
+
+                cards.append({
+                    "entry_id": details["id"],
+                    "sense_id": sense["id"],
+                    "headword": details["headword"],
+                    "spanish": sense["spanish"],
+                    "definition": sense["definition"]
+                })
 
         random.shuffle(cards)
 
@@ -816,17 +917,21 @@ with tab_study:
         st.session_state["study_known"] = 0
         st.session_state["study_review"] = 0
 
+
+    # ------------------------------------------
+    # DISPLAY THE DECK
+    # ------------------------------------------
+
     cards = st.session_state["study_cards"]
 
     if not cards:
 
-        st.info("There are no vocabulary cards available yet.")
+        st.info("No flashcards match the selected filters.")
 
     else:
 
         index = st.session_state["study_index"]
 
-        
         if index >= len(cards):
 
             st.success("Study session completed!")
@@ -837,6 +942,7 @@ with tab_study:
             )
 
             if st.button("🔄 Start again"):
+
                 st.session_state.pop("study_cards", None)
                 st.rerun()
 
@@ -860,18 +966,23 @@ with tab_study:
                 st.divider()
 
                 if direction == "English → Spanish":
+
                     st.markdown(
                         f"**Spanish:** {card['spanish']}"
                     )
+
                 else:
+
                     st.markdown(
                         f"**English:** {card['headword']}"
                     )
+
                     st.caption(card["definition"])
 
                 col1, col2 = st.columns(2)
 
                 with col1:
+
                     if st.button("✓ I knew it", use_container_width=True):
 
                         database.record_study_result(
@@ -883,9 +994,11 @@ with tab_study:
                         st.session_state["study_known"] += 1
                         st.session_state["study_index"] += 1
                         st.session_state["study_answer_visible"] = False
+
                         st.rerun()
 
                 with col2:
+
                     if st.button("✗ Review again", use_container_width=True):
 
                         database.record_study_result(
@@ -896,15 +1009,18 @@ with tab_study:
 
                         st.session_state["study_review"] += 1
 
-                        # Move the failed card to the end of the deck.
+                        # Return the failed card to the end of the deck
                         st.session_state["study_cards"].append(card)
 
                         st.session_state["study_index"] += 1
                         st.session_state["study_answer_visible"] = False
+
                         st.rerun()
 
             else:
 
                 if st.button("Show answer", type="primary"):
+
                     st.session_state["study_answer_visible"] = True
+
                     st.rerun()

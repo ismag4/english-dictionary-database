@@ -698,3 +698,25 @@ def get_study_stats():
         }
 
     return stats
+
+
+def get_study_progress(direction):
+
+    with get_connection() as conn:
+
+        rows = conn.execute("""
+            SELECT
+                sense_id,
+                known_count,
+                review_count
+            FROM study_progress
+            WHERE direction = ?
+        """, (direction,)).fetchall()
+
+    return {
+        row[0]: {
+            "known": row[1],
+            "review": row[2]
+        }
+        for row in rows
+    }
