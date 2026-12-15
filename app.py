@@ -188,6 +188,50 @@ def display_senses(prefix, senses):
                 senses.remove(sense)
                 st.rerun()
 
+def get_learning_status(details, progress_en_es, progress_es_en):
+    """Calculate the overall learning status of an entry."""
+
+    statuses = {
+        "New": 0,
+        "Learning": 1,
+        "Reviewing": 2,
+        "Mastered": 3
+    }
+
+    sense_statuses = []
+
+    for sense in details["senses"]:
+
+        en_es = progress_en_es.get(
+            sense["id"], {"known": 0, "review": 0}
+        )
+
+        es_en = progress_es_en.get(
+            sense["id"], {"known": 0, "review": 0}
+        )
+
+        known = en_es["known"] + es_en["known"]
+        review = en_es["review"] + es_en["review"]
+        attempts = known + review
+
+        if attempts == 0:
+            status = "New"
+
+        elif known < 3:
+            status = "Learning"
+
+        elif known < 5 or known / attempts < 0.8:
+            status = "Reviewing"
+
+        else:
+            status = "Mastered"
+
+        sense_statuses.append(status)
+
+    if not sense_statuses:
+        return "New"
+
+    return min(sense_statuses, key=lambda x: statuses[x])
 
 # --------------------------------------------------
 # TABS
@@ -433,6 +477,26 @@ with tab_library:
 
                 st.caption(
                     f"Register: {details['register'] or 'Not specified'}"
+                )
+                
+                learning_status = get_learning_status(
+                    details,
+                    progress_en_es,
+                    progress_es_en
+                )
+
+                status_colors = {
+                    "New": "orange",
+                    "Learning": "red",
+                    "Reviewing": "green",
+                    "Mastered": "violet"
+                }
+
+                st.markdown("**Learning status:**")
+
+                st.badge(
+                    learning_status,
+                    color=status_colors[learning_status]
                 )
                 
                 # STUDY STATISTICS
